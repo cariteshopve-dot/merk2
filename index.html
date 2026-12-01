@@ -80,6 +80,9 @@ li.editing .full{grid-column:1/-1}
 li.editing .acts{display:flex;gap:8px}
 li.editing .acts button{flex:1}
 li.editing .e-name{font-family:var(--display)}
+.pd.blank{font-style:italic}
+.ratenote{font-size:.68rem;color:var(--muted);text-transform:none;letter-spacing:0;min-height:1em}
+.actions{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
 </style>
 </head>
 <body>
@@ -99,20 +102,20 @@ li.editing .e-name{font-family:var(--display)}
   </section>
 
   <div class="rates">
-    <label for="bcv">Tasa BCV (Bs/$)<input id="bcv" type="number" inputmode="decimal" step="0.01" min="0"></label>
-    <label for="bin">Tasa Binance (Bs/USDT)<input id="bin" type="number" inputmode="decimal" step="0.01" min="0"></label>
+    <label for="bcv">Tasa BCV (Bs/$)<input id="bcv" type="number" inputmode="decimal" step="0.01" min="0"><span class="ratenote" id="bcvNote"></span></label>
+    <label for="bin">Tasa Binance (Bs/USDT)<input id="bin" type="number" inputmode="decimal" step="0.01" min="0"><span class="ratenote">La colocas tú</span></label>
   </div>
 
   <form class="add" id="form" autocomplete="off">
     <label class="full" for="name">Producto<input id="name" placeholder="Ej: Harina PAN" required></label>
-    <label for="qty">Cantidad<input id="qty" type="number" inputmode="decimal" step="any" min="0" value="1" required></label>
-    <label for="price">Precio unit. ($)<input id="price" type="number" inputmode="decimal" step="0.01" min="0" placeholder="0.00" required></label>
+    <label for="qty">Cantidad<input id="qty" type="number" inputmode="decimal" step="any" min="0" value="1"></label>
+    <label for="price">Precio unit. ($)<input id="price" type="number" inputmode="decimal" step="0.01" min="0" placeholder="0.00"></label>
     <button class="primary full" type="submit">Agregar</button>
   </form>
 
   <div class="listhead">
     <h2 id="count">Productos</h2>
-    <div id="clearBox"><button class="ghost" id="clear" type="button">Vaciar lista</button></div>
+    <div class="actions" id="clearBox"></div>
   </div>
   <ul id="list"></ul>
 </div>
@@ -124,15 +127,46 @@ let state={bcv:'',bin:'',items:[]};
 try{const s=JSON.parse(localStorage.getItem(KEY));if(s&&Array.isArray(s.items))state=s;}catch(e){}
 const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(state))}catch(e){}};
 const fmt=(n,d=2)=>n.toLocaleString('es-VE',{minimumFractionDigits:d,maximumFractionDigits:d});
+const n=v=>{const x=parseFloat(v);return isFinite(x)?x:0};
+const today=()=>{const d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')};
+
+// Una sola vez: las versiones viejas ponían lo último arriba; se pasa a orden de registro.
+// Después se respeta el orden que dejes al arrastrar.
+if(!state.orden){state.items.sort((a,b)=>a.id-b.id);state.orden=1;save();}
 
 $('bcv').value=state.bcv; $('bin').value=state.bin;
-['bcv','bin'].forEach(k=>$(k).addEventListener('input',e=>{state[k]=e.target.value;save();render()}));
+$('bin').addEventListener('input',e=>{state.bin=e.target.value;save();render()});
+$('bcv').addEventListener('input',e=>{state.bcv=e.target.value;state.bcvManual=today();save();bcvNote();render()});
+
+// Tasa BCV del día (DolarApi publica el valor oficial del BCV)
+function bcvNote(){
+  const t=$('bcvNote');
+  if(state.bcvManual===today()) t.textContent='Puesta a mano hoy';
+  else if(state.bcvFecha) t.textContent='BCV del '+state.bcvFecha.split('-').reverse().join('/');
+  else t.textContent='Buscando tasa del día…';
+}
+async function traerBCV(){
+  if(state.bcvManual===today())return;
+  try{
+    const r=await fetch('https://ve.dolarapi.com/v1/dolares/oficial',{cache:'no-store'});
+    const j=await r.json();
+    const v=j.promedio??j.venta;
+    if(!(v>0))throw 0;
+    state.bcv=String(Math.round(v*100)/100);
+    state.bcvFecha=(j.fechaActualizacion||today()).slice(0,10);
+    $('bcv').value=state.bcv; save(); bcvNote(); render();
+  }catch(e){
+    if(state.bcvFecha!==today()) $('bcvNote').textContent='Sin conexión: usando la última tasa';
+  }
+}
+bcvNote(); traerBCV();
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!editing&&!drag)traerBCV()});
 
 $('form').addEventListener('submit',e=>{
   e.preventDefault();
-  const name=$('name').value.trim(), qty=parseFloat($('qty').value), price=parseFloat($('price').value);
-  if(!name||!(qty>0)||!(price>=0))return;
-  state.items.unshift({id:Date.now(),name,qty,price});
+  const name=$('name').value.trim(), qty=$('qty').value.trim(), price=$('price').value.trim();
+  if(!name)return;
+  state.items.push({id:Date.now(),name,qty:qty===''?'':parseFloat(qty),price:price===''?'':parseFloat(price)});
   save();render();
   $('name').value='';$('price').value='';$('qty').value='1';$('name').focus();
 });
@@ -194,27 +228,36 @@ $('list').addEventListener('pointercancel',endDrag);
 function saveEdit(){
   const li=document.querySelector('li.editing'); if(!li)return;
   const name=li.querySelector('.e-name').value.trim(),
-        qty=parseFloat(li.querySelector('.e-qty').value),
-        price=parseFloat(li.querySelector('.e-price').value);
-  if(!name||!(qty>0)||!(price>=0)){li.querySelector(!name?'.e-name':!(qty>0)?'.e-qty':'.e-price').focus();return;}
+        q=li.querySelector('.e-qty').value.trim(), p=li.querySelector('.e-price').value.trim(),
+        qty=q===''?'':parseFloat(q), price=p===''?'':parseFloat(p);
+  if(!name){li.querySelector('.e-name').focus();return;}
   const it=state.items.find(i=>i.id==editing);
   if(it){it.name=name;it.qty=qty;it.price=price;}
   editing=null;save();render();
 }
 
-function resetClear(){$('clearBox').innerHTML='<button class="ghost" id="clear" type="button">Vaciar lista</button>';$('clear').onclick=askClear;}
-function askClear(){
-  if(!state.items.length)return;
-  $('clearBox').innerHTML='<span class="confirm">¿Seguro? <button class="danger" id="yes" type="button">Vaciar</button><button class="ghost" id="no" type="button">No</button></span>';
-  $('yes').onclick=()=>{state.items=[];save();render();resetClear()};
-  $('no').onclick=resetClear;
+function resetActions(){
+  $('clearBox').innerHTML='<button class="ghost" id="reset" type="button">Borrar cantidad y precio</button><button class="ghost" id="clear" type="button">Vaciar lista</button>';
+  $('reset').onclick=()=>ask('Borrar','¿Borrar cantidades y precios?',()=>{state.items.forEach(i=>{i.qty='';i.price=''})});
+  $('clear').onclick=()=>ask('Vaciar','¿Vaciar toda la lista?',()=>{state.items=[]});
 }
-$('clear').onclick=askClear;
+function ask(btn,q,fn){
+  if(!state.items.length)return;
+  $('clearBox').innerHTML='<span class="confirm">'+q+' <button class="danger" id="yes" type="button">'+btn+'</button><button class="ghost" id="no" type="button">No</button></span>';
+  $('yes').onclick=()=>{fn();editing=null;save();render();resetActions()};
+  $('no').onclick=resetActions;
+}
+resetActions();
 
-function esc(s){return s.replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
+function esc(s){return String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
+function detalle(i){
+  if(i.qty===''&&i.price==='')return '<div class="pd blank">Sin cantidad ni precio</div>';
+  const q=n(i.qty);
+  return `<div class="pd num">${i.qty===''?'–':fmt(q,q%1?2:0)} × ${i.price===''?'$–':'$'+fmt(n(i.price))}</div>`;
+}
 
 function render(){
-  const usd=state.items.reduce((a,i)=>a+i.qty*i.price,0);
+  const usd=state.items.reduce((a,i)=>a+n(i.qty)*n(i.price),0);
   const bcv=parseFloat(state.bcv)||0, bin=parseFloat(state.bin)||0;
   const bs=usd*bcv, usdt=bin>0?bs/bin:0;
   $('tUsd').textContent='$'+fmt(usd);
@@ -232,8 +275,8 @@ function render(){
       <label>Precio unit. ($)<input class="e-price" type="number" inputmode="decimal" step="0.01" min="0" value="${i.price}"></label>
       <div class="acts full"><button class="primary" type="button" data-save>Guardar</button><button class="ghost" type="button" data-cancel>Cancelar</button></div>
     </li>`:`
-    <li class="item" data-edit="${i.id}"><span class="drag" data-drag aria-label="Mover ${esc(i.name)}" title="Arrastra para mover">⠿</span><div style="min-width:0"><div class="pn">${esc(i.name)}</div><div class="pd num">${fmt(i.qty,i.qty%1?2:0)} × $${fmt(i.price)}</div></div>
-    <div class="pt num">$${fmt(i.qty*i.price)}</div>
+    <li class="item" data-edit="${i.id}"><span class="drag" data-drag aria-label="Mover ${esc(i.name)}" title="Arrastra para mover">⠿</span><div style="min-width:0"><div class="pn">${esc(i.name)}</div>${detalle(i)}</div>
+    <div class="pt num">$${fmt(n(i.qty)*n(i.price))}</div>
     <div style="display:flex"><button class="ed" type="button" aria-label="Editar ${esc(i.name)}">✎</button><button class="x" data-del="${i.id}" aria-label="Eliminar ${esc(i.name)}">×</button></div></li>`).join('')
     :'<li class="empty" style="display:block">Agrega tu primer producto arriba.</li>';
 }
